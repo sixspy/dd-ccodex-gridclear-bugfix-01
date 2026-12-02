@@ -303,6 +303,19 @@ select {
   color: var(--danger);
 }
 
+.pill.open {
+  border-color: var(--muted, #7a8aa0);
+  color: var(--muted, #7a8aa0);
+}
+
+.row-done {
+  background: rgba(72, 242, 181, 0.06);
+}
+
+.row-pending {
+  opacity: 0.92;
+}
+
 /* 申报曲线 */
 .bid-grid {
   display: grid;

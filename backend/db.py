@@ -206,6 +206,21 @@ CREATE TABLE IF NOT EXISTS row_locks(
   acquired_at TEXT NOT NULL,
   ttl_seconds INTEGER NOT NULL DEFAULT 300
 );
+
+-- gridclear-bugfix-01：跑次正式完成表（路径甲，单一写口）。
+-- 未锁阻塞段禁写；period_id 唯一索引即「跑次完成卡位」，同阻塞段只许一行正式完成。
+CREATE TABLE IF NOT EXISTS run_completions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL UNIQUE,
+  period_id INTEGER NOT NULL UNIQUE,
+  completion_status TEXT NOT NULL DEFAULT 'done',
+  completed_by TEXT NOT NULL,
+  completed_at TEXT NOT NULL,
+  locked_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(run_id) REFERENCES clearing_runs(id),
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
+);
 """
 
 
@@ -446,3 +461,30 @@ def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:
         "SELECT locked FROM congestion_locks WHERE period_id=?", (period_id,)
     ).fetchone()
     return bool(row and row["locked"] == 1)
+
+
+def fetch_lock_and_completion(
+    conn: sqlite3.Connection, period_id: int
+) -> dict[str, Any]:
+    """同事务对读阻塞锁态与跑次完成戳，保证两态一致、无中间脏读。"""
+    row = conn.execute(
+        """SELECT cl.locked, cl.locked_by, cl.locked_at,
+                  rc.id AS completion_id, rc.run_id AS completion_run_id,
+                  rc.completion_status, rc.completed_by, rc.completed_at
+           FROM congestion_locks cl
+           LEFT JOIN run_completions rc ON rc.period_id=cl.period_id
+           WHERE cl.period_id=?""",
+        (period_id,),
+    ).fetchone()
+    if not row:
+        return {"locked": False, "locked_at": None, "completion_status": None}
+    return {
+        "locked": bool(row["locked"] == 1),
+        "locked_by": row["locked_by"],
+        "locked_at": row["locked_at"],
+        "completion_id": row["completion_id"],
+        "completion_run_id": row["completion_run_id"],
+        "completion_status": row["completion_status"],
+        "completed_by": row["completed_by"],
+        "completed_at": row["completed_at"],
+    }

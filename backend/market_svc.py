@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from auth import AuthHeader, require_trader_or_dispatcher, require_user
-from db import connect, now_iso, write_audit
+from db import connect, fetch_lock_and_completion, now_iso, write_audit
 
 router = APIRouter(tags=["market"])
 
@@ -138,9 +138,8 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
         gate = conn.execute(
             "SELECT state FROM gate_states WHERE period_id=?", (period_id,)
         ).fetchone()
-        lock = conn.execute(
-            "SELECT locked FROM congestion_locks WHERE period_id=?", (period_id,)
-        ).fetchone()
+        # 锁态与完成戳同事务对读：看板完成色仅来源于正式完成表，杜绝完成假通
+        lock_state = fetch_lock_and_completion(conn, period_id)
         formal_sum = conn.execute(
             """SELECT COALESCE(SUM(energy_mwh),0) s FROM settlement_entries
                WHERE period_id=? AND entry_kind='formal'""",
@@ -149,7 +148,10 @@ def period_dashboard(period_id: int, authorization: AuthHeader):
     return {
         "period": dict(per),
         "gate_state": gate["state"] if gate else "open",
-        "congestion_locked": bool(lock and lock["locked"]),
+        "congestion_locked": lock_state["locked"],
         "latest_snapshot": dict(snap) if snap else None,
         "formal_settlement_mwh": formal_sum,
+        "run_completion_status": lock_state["completion_status"],
+        "run_completed_at": lock_state.get("completed_at"),
+        "run_completed_by": lock_state.get("completed_by"),
     }

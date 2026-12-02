@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import AuthHeader, require_dispatcher
 from clearing_engine import merit_order_clear, replay_clearing_audit, validate_segment_curve
-from db import connect, gate_is_closed, now_iso, write_audit
+from db import (
+    connect,
+    fetch_lock_and_completion,
+    gate_is_closed,
+    now_iso,
+    write_audit,
+)
 
 router = APIRouter(tags=["clearing"])
 
@@ -26,10 +33,12 @@ def list_runs(authorization: AuthHeader):
     require_user(authorization)
     with connect() as conn:
         rows = conn.execute(
-            """SELECT cr.*, dp.period_code, md.trade_date
+            """SELECT cr.*, dp.period_code, md.trade_date,
+                      rc.completion_status, rc.completed_at, rc.completed_by
                FROM clearing_runs cr
                JOIN delivery_periods dp ON dp.id=cr.period_id
                JOIN market_days md ON md.id=dp.market_day_id
+               LEFT JOIN run_completions rc ON rc.run_id=cr.id
                ORDER BY cr.id DESC LIMIT 100"""
         ).fetchall()
     return {"items": [dict(r) for r in rows]}
@@ -132,3 +141,112 @@ def run_clearing(body: RunClearingIn, authorization: AuthHeader):
         "persisted_formal_snapshot": body.run_mode == "formal",
         "audit": audit_pack,
     }
+
+
+class RunDoneOut(BaseModel):
+    run_id: int
+    period_id: int
+    completion_status: str
+    completed_by: str
+    completed_at: str
+    locked_at: str
+
+
+@router.post("/api/clearings/runs/{run_id}/mark_done", response_model=RunDoneOut)
+def mark_run_done(run_id: int, authorization: AuthHeader):
+    """路径甲（单一写口）：阻塞锁定核验与跑次完成标记同事务。
+
+    未锁阻塞段 → 整笔事务失败，正式完成表 run_completions 无新行；
+    「跑次完成卡位」已被占 → 409，败方仅写争用失败修痕，正式完成位禁写。
+    """
+    user = require_dispatcher(authorization)
+    with connect() as conn:
+        run = conn.execute(
+            "SELECT id, period_id, run_mode FROM clearing_runs WHERE id=?",
+            (run_id,),
+        ).fetchone()
+        if not run:
+            raise HTTPException(404, "出清跑次不存在")
+        if run["run_mode"] != "formal":
+            raise HTTPException(409, "试算跑次不可标记正式完成")
+
+        period_id = run["period_id"]
+        target = f"run_completion:{run_id}"
+
+        # 锁态与完成戳同事务对读，杜绝中间脏读
+        state = fetch_lock_and_completion(conn, period_id)
+        if not state["locked"]:
+            write_audit(
+                conn,
+                user,
+                "完成标记拒写",
+                target,
+                {"reason": "阻塞段未锁定", "period_id": period_id},
+            )
+            conn.commit()
+            raise HTTPException(409, "阻塞段未锁定，禁止标记跑次完成")
+
+        if state["completion_status"] == "done":
+            write_audit(
+                conn,
+                user,
+                "争用失败",
+                target,
+                {
+                    "reason": "跑次完成卡位已占",
+                    "holder": state["completed_by"],
+                    "period_id": period_id,
+                },
+            )
+            conn.commit()
+            raise HTTPException(409, "跑次完成卡位已被占用")
+
+        ts = now_iso()
+        try:
+            conn.execute(
+                """INSERT INTO run_completions(run_id,period_id,completion_status,
+                   completed_by,completed_at,locked_at,created_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (
+                    run_id,
+                    period_id,
+                    "done",
+                    user,
+                    ts,
+                    state["locked_at"],
+                    ts,
+                ),
+            )
+        except sqlite3.IntegrityError:
+            # 并发抢卡位：唯一索引兜底，败方只记修痕，正式完成位禁写
+            write_audit(
+                conn,
+                user,
+                "争用失败",
+                target,
+                {"reason": "完成卡位唯一约束", "period_id": period_id},
+            )
+            conn.commit()
+            raise HTTPException(409, "跑次完成卡位争抢失败") from None
+
+        write_audit(
+            conn,
+            user,
+            "跑次完成",
+            target,
+            {
+                "period_id": period_id,
+                "locked_at": state["locked_at"],
+                "completed_at": ts,
+            },
+        )
+        conn.commit()
+
+    return RunDoneOut(
+        run_id=run_id,
+        period_id=period_id,
+        completion_status="done",
+        completed_by=user,
+        completed_at=ts,
+        locked_at=state["locked_at"],
+    )

@@ -12,5 +12,5 @@ export const congestionView = `
       </tr>
     </tbody>
   </table>
-  <p class="hint">正式偏差考核须先完成阻塞锁定，否则整笔拒写。</p>
+  <p class="hint">正式偏差考核与跑次完成标记均须先完成阻塞锁定；未锁时服务端同事务拒写，正式完成表零增，看板不做本地完成染色。</p>
 </section>`;

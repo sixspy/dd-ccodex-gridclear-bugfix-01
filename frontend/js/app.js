@@ -123,6 +123,10 @@ createApp({
         { label: "快照状态", value: snap ? snap.snapshot_status : "无" },
         { label: "正式结算", value: board.value.formal_settlement_mwh + " MWh" },
         { label: "阻塞锁", value: board.value.congestion_locked ? "已锁定" : "未锁定" },
+        {
+          label: "跑次完成",
+          value: board.value.run_completion_status === "done" ? "已完成" : "未完成",
+        },
       ];
     });
 
@@ -287,6 +291,15 @@ createApp({
         flashErr(e);
       }
     }
+    async function doMarkRunDone(runId) {
+      try {
+        await api.markRunDone(runId);
+        flashOk("跑次已标记完成（服务端同事务核验阻塞锁）");
+        await refreshAll();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
     async function doSealLatest() {
       try {
         const snaps = (await api.snapshots()).items.filter(
@@ -416,6 +429,7 @@ createApp({
       doCloseGate,
       doFormalRun,
       doTrialRun,
+      doMarkRunDone,
       doSealLatest,
       doPostFormal,
       doPromote,

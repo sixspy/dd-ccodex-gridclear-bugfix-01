@@ -51,5 +51,7 @@ export function createApi(tokenRef) {
     imbalance: () => request("/api/imbalance/list"),
     audits: () => request("/api/audit/logs"),
     runs: () => request("/api/clearings/runs"),
+    markRunDone: (runId) =>
+      request(`/api/clearings/runs/${runId}/mark_done`, { method: "POST" }),
   };
 }

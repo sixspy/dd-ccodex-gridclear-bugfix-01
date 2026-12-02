@@ -16,7 +16,13 @@ export const clearingBoardView = `
   <svg class="merit-svg" viewBox="0 0 480 200" v-if="meritPolyline">
     <polyline :points="meritPolyline" fill="none" stroke="#48f2b5" stroke-width="2"/>
   </svg>
-  <table class="data-table"><thead><tr><th>时间</th><th>模式</th><th>边际价</th><th>出清量</th></tr></thead>
-    <tbody><tr v-for="r in clearingRuns" :key="r.id"><td>{{r.created_at}}</td><td>{{r.run_mode}}</td><td class="num">{{r.marginal_price}}</td><td class="num">{{r.total_cleared_mwh}}</td></tr></tbody>
+  <table class="data-table"><thead><tr><th>时间</th><th>模式</th><th>边际价</th><th>出清量</th><th>完成态（服务端）</th><th>完成戳</th><th>操作</th></tr></thead>
+    <tbody><tr v-for="r in clearingRuns" :key="r.id" :class="r.completion_status === 'done' ? 'row-done' : 'row-pending'">
+      <td>{{r.created_at}}</td><td>{{r.run_mode}}</td><td class="num">{{r.marginal_price}}</td><td class="num">{{r.total_cleared_mwh}}</td>
+      <td><span class="pill" :class="r.completion_status === 'done' ? 'locked' : 'open'">{{ r.completion_status === 'done' ? '已完成' : '未完成' }}</span></td>
+      <td>{{ r.completed_at || '—' }}</td>
+      <td><button class="btn sm" v-if="canDispatch && r.run_mode === 'formal' && r.completion_status !== 'done'" @click="doMarkRunDone(r.id)">标记跑次完成</button><span v-else class="muted">—</span></td>
+    </tr></tbody>
   </table>
+  <p class="hint">跑次完成须先在阻塞锁页锁定对应阻塞段；未锁时服务端整笔拒写，看板不做本地完成染色。</p>
 </section>`;
